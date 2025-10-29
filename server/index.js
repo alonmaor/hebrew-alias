@@ -78,7 +78,7 @@ const io = new Server(server, {
 })
 
 // In-memory game state
-let groups = [] // [{id, name, score, progress}]
+let groups = [] // [{id, name, score, position}]
 const participantsBySocket = new Map() // socket.id -> { name, groupId }
 const groupToParticipantIds = new Map() // groupId -> Set<socketId>
 let currentTurn = {
@@ -86,7 +86,10 @@ let currentTurn = {
   participantSocketId: null,
   word: null,
   startedAt: null,
-  endsAt: null
+  endsAt: null,
+  correctThisTurn: 0,
+  isSharedMode: false,
+  sharedQuestionsRemaining: 0
 }
 let difficulty = 'medium'
 let wordMultiplier = 10 // repeat deck to increase size without new files
@@ -97,6 +100,13 @@ let turnDurationSec = 60
 let turnTimeout = null
 let trackLength = 10
 let turnHistory = [] // history of turns
+let gameOver = false
+let winner = null
+let sharedSpaces = [] // positions that trigger shared question mode
+
+// Initialize shared spaces
+sharedSpaces = generateSharedSpaces(trackLength)
+console.log('Initialized shared spaces:', sharedSpaces, 'for track length:', trackLength)
 
 function loadExtraWords(level) {
   const path = new URL(`./words.extra.${level}.txt`, import.meta.url).pathname
@@ -130,6 +140,17 @@ function buildDeck(level) {
   return shuffle(repeated)
 }
 
+function generateSharedSpaces(length) {
+  // Generate 3-4 random shared spaces, avoiding start (0) and finish
+  const count = Math.min(4, Math.max(3, Math.floor(length / 4)))
+  const spaces = new Set()
+  while (spaces.size < count) {
+    const pos = Math.floor(Math.random() * (length - 1)) + 1 // 1 to length-1
+    if (pos !== length) spaces.add(pos)
+  }
+  return Array.from(spaces).sort((a, b) => a - b)
+}
+
 function drawWordFromTurnDeck() {
   if (!currentTurnDifficulty) currentTurnDifficulty = difficulty
   if (!currentTurnDeck || currentTurnDeck.length === 0) {
@@ -156,14 +177,20 @@ function emitState() {
     participants,
     difficulty,
     trackLength,
+    sharedSpaces,
     turnHistory: turnHistory.slice(-30),
+    gameOver,
+    winner,
     currentTurn: currentTurn.participantSocketId
       ? {
           groupId: currentTurn.groupId,
           participantSocketId: currentTurn.participantSocketId,
           participantName: participantsBySocket.get(currentTurn.participantSocketId)?.name || null,
           startedAt: currentTurn.startedAt,
-          endsAt: currentTurn.endsAt
+          endsAt: currentTurn.endsAt,
+          correctThisTurn: currentTurn.correctThisTurn,
+          isSharedMode: currentTurn.isSharedMode,
+          sharedQuestionsRemaining: currentTurn.sharedQuestionsRemaining
         }
       : null
   })
@@ -172,6 +199,15 @@ function emitState() {
 function ensureGroupMap(groupId) {
   if (!groupToParticipantIds.has(groupId)) {
     groupToParticipantIds.set(groupId, new Set())
+  }
+}
+
+function checkWinCondition(group) {
+  if (group.position >= trackLength && !gameOver) {
+    gameOver = true
+    winner = { id: group.id, name: group.name }
+    io.emit('game_over', { winner })
+    emitState()
   }
 }
 
@@ -188,7 +224,7 @@ io.on('connection', (socket) => {
         id,
         name: String(g.name),
         score: prev ? Number(prev.score) : Number(g.score ?? 0),
-        progress: prev ? Number(prev.progress ?? 0) : Number(g.progress ?? 0) || 0
+        position: prev ? Number(prev.position ?? 0) : Number(g.position ?? 0) || 0
       }
     })
     // Rebuild group participant mapping for only existing groups
@@ -249,6 +285,10 @@ io.on('connection', (socket) => {
   })
 
   socket.on('start_turn', ({ groupId, difficulty: perTurnDifficulty }) => {
+    if (gameOver) {
+      socket.emit('start_turn_ack', { ok: false, reason: 'game_over' })
+      return
+    }
     const gid = String(groupId)
     const group = groups.find((g) => g.id === gid)
     if (!group) {
@@ -265,29 +305,43 @@ io.on('connection', (socket) => {
     const candidate = typeof perTurnDifficulty === 'string' ? perTurnDifficulty : null
     currentTurnDifficulty = (candidate && ['easy', 'medium', 'hard'].includes(candidate)) ? candidate : difficulty
     currentTurnDeck = buildDeck(currentTurnDifficulty)
+    
+    // Check if landing on shared space
+    const currentPosition = group.position || 0
+    const isSharedSpace = sharedSpaces.includes(currentPosition)
+    
     currentTurn.groupId = gid
     currentTurn.participantSocketId = participantSocketId
     currentTurn.startedAt = Date.now()
     currentTurn.endsAt = currentTurn.startedAt + turnDurationSec * 1000
     currentTurn.word = drawWordFromTurnDeck()
+    currentTurn.correctThisTurn = 0
+    currentTurn.isSharedMode = isSharedSpace
+    currentTurn.sharedQuestionsRemaining = isSharedSpace ? 5 : 0
+    
     if (turnTimeout) clearTimeout(turnTimeout)
     turnTimeout = setTimeout(() => {
-      // advance board on auto end
+      // End turn automatically - update position to match score
       if (currentTurn.groupId) {
         const grp = groups.find((g) => g.id === currentTurn.groupId)
-        if (grp) grp.progress = Math.min(trackLength, Number(grp.progress || 0) + 1)
+        if (grp) {
+          // Position always equals score (capped at track length)
+          grp.position = Math.min(trackLength, Math.max(0, grp.score))
+          checkWinCondition(grp)
+        }
       }
-      currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null }
+      currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null, correctThisTurn: 0, isSharedMode: false, sharedQuestionsRemaining: 0 }
       io.emit('turn_ended')
       // update history end
       if (turnHistory.length) turnHistory[turnHistory.length - 1].endedAt = Date.now()
       emitState()
     }, turnDurationSec * 1000)
-    io.to(participantSocketId).emit('present_word', { word: currentTurn.word })
+    io.to(participantSocketId).emit('present_word', { word: currentTurn.word, isSharedMode: isSharedSpace, availableTeams: isSharedSpace ? groups : [] })
     io.emit('turn_started', {
       groupId: gid,
       participantSocketId,
-      participantName: participantsBySocket.get(participantSocketId)?.name || null
+      participantName: participantsBySocket.get(participantSocketId)?.name || null,
+      isSharedMode: isSharedSpace
     })
     // record history start
     turnHistory.push({
@@ -299,9 +353,10 @@ io.on('connection', (socket) => {
       endedAt: null,
       correct: 0,
       skip: 0,
-      difficulty: currentTurnDifficulty
+      difficulty: currentTurnDifficulty,
+      isSharedMode: isSharedSpace
     })
-    socket.emit('start_turn_ack', { ok: true, endsAt: currentTurn.endsAt, difficulty: currentTurnDifficulty })
+    socket.emit('start_turn_ack', { ok: true, endsAt: currentTurn.endsAt, difficulty: currentTurnDifficulty, isSharedMode: isSharedSpace })
     emitState()
   })
 
@@ -310,37 +365,81 @@ io.on('connection', (socket) => {
       clearTimeout(turnTimeout)
       turnTimeout = null
     }
-    // advance board on manual end
+    // Update position to match score
     if (currentTurn.groupId) {
       const grp = groups.find((g) => g.id === currentTurn.groupId)
-      if (grp) grp.progress = Math.min(trackLength, Number(grp.progress || 0) + 1)
+      if (grp) {
+        // Position always equals score (capped at track length)
+        grp.position = Math.min(trackLength, Math.max(0, grp.score))
+        checkWinCondition(grp)
+      }
     }
-    currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null }
+    currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null, correctThisTurn: 0, isSharedMode: false, sharedQuestionsRemaining: 0 }
     io.emit('turn_ended')
     // update history end
     if (turnHistory.length) turnHistory[turnHistory.length - 1].endedAt = Date.now()
     emitState()
   })
 
-  socket.on('answer', ({ result }) => {
+  socket.on('answer', ({ result, teamId }) => {
     // Only accept from current presenter
     if (socket.id !== currentTurn.participantSocketId) return
     const grp = groups.find((g) => g.id === currentTurn.groupId)
     if (!grp) return
-    if (result === 'continue') {
-      grp.score += 1
-      // advance board on correct answer
-      grp.progress = Math.min(trackLength, Number(grp.progress || 0) + 1)
-      // history tally
-      if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].correct += 1
-    } else if (result === 'skip') {
-      grp.score -= 1
-      if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].skip += 1
+    
+    if (currentTurn.isSharedMode) {
+      // Shared mode: award points to specified team
+      if (result === 'continue' && teamId) {
+        const targetTeam = groups.find((g) => g.id === String(teamId))
+        if (targetTeam) {
+          targetTeam.score += 1
+          // Update position immediately to match score
+          targetTeam.position = Math.min(trackLength, Math.max(0, targetTeam.score))
+          currentTurn.correctThisTurn += 1
+          currentTurn.sharedQuestionsRemaining = Math.max(0, currentTurn.sharedQuestionsRemaining - 1)
+          if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].correct += 1
+          // Check for win condition
+          checkWinCondition(targetTeam)
+        }
+      } else if (result === 'skip') {
+        currentTurn.sharedQuestionsRemaining = Math.max(0, currentTurn.sharedQuestionsRemaining - 1)
+        if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].skip += 1
+      }
+      
+      // Check if shared questions are done
+      if (currentTurn.sharedQuestionsRemaining <= 0) {
+        // End turn automatically
+        if (turnTimeout) {
+          clearTimeout(turnTimeout)
+          turnTimeout = null
+        }
+        currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null, correctThisTurn: 0, isSharedMode: false, sharedQuestionsRemaining: 0 }
+        io.emit('turn_ended')
+        if (turnHistory.length) turnHistory[turnHistory.length - 1].endedAt = Date.now()
+        emitState()
+        return
+      }
+    } else {
+      // Normal mode: award points to current team
+      if (result === 'continue') {
+        grp.score += 1
+        currentTurn.correctThisTurn += 1
+        if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].correct += 1
+      } else if (result === 'skip') {
+        grp.score -= 1
+        if (turnHistory.length > 0) turnHistory[turnHistory.length - 1].skip += 1
+      }
     }
+    
     io.emit('score_update', { groups })
     // Next word from current turn deck/difficulty
     currentTurn.word = drawWordFromTurnDeck()
-    io.to(socket.id).emit('present_word', { word: currentTurn.word })
+    io.to(socket.id).emit('present_word', { 
+      word: currentTurn.word, 
+      isSharedMode: currentTurn.isSharedMode,
+      availableTeams: currentTurn.isSharedMode ? groups : [],
+      sharedQuestionsRemaining: currentTurn.sharedQuestionsRemaining
+    })
     emitState()
   })
 
@@ -352,7 +451,7 @@ io.on('connection', (socket) => {
       return
     }
     group.score = 0
-    // Do not alter progress; only score
+    group.position = 0  // Reset position when score is reset
     io.emit('score_update', { groups })
     emitState()
     // Also send a follow-up full state to ensure host updates
@@ -363,7 +462,12 @@ io.on('connection', (socket) => {
   socket.on('get_current_word', () => {
     if (socket.id !== currentTurn.participantSocketId) return
     if (currentTurn.word) {
-      socket.emit('present_word', { word: currentTurn.word })
+      socket.emit('present_word', { 
+        word: currentTurn.word, 
+        isSharedMode: currentTurn.isSharedMode,
+        availableTeams: currentTurn.isSharedMode ? groups : [],
+        sharedQuestionsRemaining: currentTurn.sharedQuestionsRemaining
+      })
     }
   })
 
@@ -413,6 +517,7 @@ io.on('connection', (socket) => {
       return
     }
     trackLength = Math.floor(L)
+    sharedSpaces = generateSharedSpaces(trackLength)
     socket.emit('set_track_length_ack', { ok: true, length: trackLength })
     emitState()
   })
@@ -427,6 +532,25 @@ io.on('connection', (socket) => {
     // Rebuild current turn deck to reflect new size next draws
     currentTurnDeck = buildDeck(currentTurnDifficulty || difficulty)
     socket.emit('set_word_multiplier_ack', { ok: true, times: wordMultiplier })
+  })
+
+  socket.on('restart_game', () => {
+    // Reset all positions and scores
+    groups = groups.map((g) => ({ ...g, position: 0, score: 0 }))
+    gameOver = false
+    winner = null
+    turnHistory = []
+    sharedSpaces = generateSharedSpaces(trackLength)
+    // Clear current turn if any
+    if (turnTimeout) {
+      clearTimeout(turnTimeout)
+      turnTimeout = null
+    }
+    currentTurn = { groupId: null, participantSocketId: null, word: null, startedAt: null, endsAt: null, correctThisTurn: 0, isSharedMode: false, sharedQuestionsRemaining: 0 }
+    io.emit('turn_ended')
+    io.emit('game_restarted')
+    emitState()
+    socket.emit('restart_game_ack', { ok: true })
   })
 })
 

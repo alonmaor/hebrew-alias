@@ -11,6 +11,9 @@ function App() {
   const [connected, setConnected] = useState(false)
   const [banner, setBanner] = useState<string | null>(null)
   const [joinedGroup, setJoinedGroup] = useState<string | null>(null)
+  const [isSharedMode, setIsSharedMode] = useState(false)
+  const [availableTeams, setAvailableTeams] = useState<{ id: string; name: string }[]>([])
+  const [sharedQuestionsRemaining, setSharedQuestionsRemaining] = useState(0)
 
   useEffect(() => {
     import('socket.io-client').then(({ io }) => {
@@ -21,11 +24,25 @@ function App() {
       s.on('state', (payload: { groups?: { id: string; name: string }[] }) => {
         setGroups((payload.groups || []).map((g: { id: string; name: string }) => ({ id: g.id, name: g.name })))
       })
-      s.on('present_word', ({ word }: { word: string }) => setWord(word))
-      s.on('turn_ended', () => setWord(null))
-      s.on('turn_started', ({ participantSocketId }: { participantSocketId: string }) => {
+      s.on('present_word', ({ word, isSharedMode: shared, availableTeams: teams, sharedQuestionsRemaining: remaining }: { word: string; isSharedMode?: boolean; availableTeams?: { id: string; name: string }[]; sharedQuestionsRemaining?: number }) => {
+        setWord(word)
+        setIsSharedMode(shared || false)
+        setAvailableTeams(teams || [])
+        setSharedQuestionsRemaining(remaining || 0)
+      })
+      s.on('turn_ended', () => {
+        setWord(null)
+        setIsSharedMode(false)
+        setAvailableTeams([])
+        setSharedQuestionsRemaining(0)
+      })
+      s.on('turn_started', ({ participantSocketId, isSharedMode }: { participantSocketId: string; isSharedMode?: boolean }) => {
         const sid = s.id
         if (sid && participantSocketId === sid) {
+          // Set shared mode immediately when turn starts
+          if (isSharedMode) {
+            setIsSharedMode(true)
+          }
           // ensure we have the current word in case we missed the initial event
           s.emit('get_current_word')
         }
@@ -58,8 +75,8 @@ function App() {
     socket?.emit('change_group', { groupId: next })
   }
 
-  function send(result: 'skip' | 'continue') {
-    socket?.emit('answer', { result })
+  function send(result: 'skip' | 'continue', teamId?: string) {
+    socket?.emit('answer', { result, teamId })
   }
 
   const isReady = useMemo(() => connected && !!name.trim(), [connected, name])
@@ -96,10 +113,34 @@ function App() {
         {word ? (
           <div>
             <div className="word">{word}</div>
-            <div className="controls">
-              <button className="btn-skip" onClick={() => send('skip')}>דלג</button>
-              <button className="btn-continue" onClick={() => send('continue')}>המשך</button>
-            </div>
+            {isSharedMode ? (
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 12, color: '#ff9800' }}>
+                  🎯 מצב שיתופי - {sharedQuestionsRemaining} שאלות נותרו
+                </div>
+                <div style={{ marginBottom: 12, fontSize: 14, opacity: 0.8 }}>
+                  בחרו איזו קבוצה ענתה נכון:
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8, marginBottom: 16 }}>
+                  {availableTeams.map((team) => (
+                    <button 
+                      key={team.id}
+                      className="primary-btn" 
+                      onClick={() => send('continue', team.id)}
+                      style={{ fontSize: 14, padding: '12px 8px' }}
+                    >
+                      {team.name}
+                    </button>
+                  ))}
+                </div>
+                <button className="btn-skip" onClick={() => send('skip')}>דלג</button>
+              </div>
+            ) : (
+              <div className="controls">
+                <button className="btn-skip" onClick={() => send('skip')}>דלג</button>
+                <button className="btn-continue" onClick={() => send('continue')}>המשך</button>
+              </div>
+            )}
           </div>
         ) : (
           <div style={{ opacity: 0.7 }}>כאשר התור שלכם יתחיל, המילה תופיע כאן</div>
