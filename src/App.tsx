@@ -29,6 +29,7 @@ function App() {
   const [gameOver, setGameOver] = useState<boolean>(false)
   const [winner, setWinner] = useState<{ id: string; name: string } | null>(null)
   const [sharedSpaces, setSharedSpaces] = useState<number[]>([])
+  const [drinkSpaces, setDrinkSpaces] = useState<number[]>([])
   const soundEnabledRef = useRef<boolean>(false)
   const ytPlayerRef = useRef<any>(null)
   const ytReadyRef = useRef<boolean>(false)
@@ -39,7 +40,7 @@ function App() {
       const s = io(`http://${location.hostname}:4000`, { transports: ['websocket'] })
       setSocket(s)
       s.emit('get_state')
-      s.on('state', (payload: { groups: Group[]; participants: Record<string, { socketId: string; name: string }[]>; currentTurn: TurnState; difficulty?: 'easy'|'medium'|'hard'; trackLength?: number; gameOver?: boolean; winner?: { id: string; name: string } | null; sharedSpaces?: number[] }) => {
+      s.on('state', (payload: { groups: Group[]; participants: Record<string, { socketId: string; name: string }[]>; currentTurn: TurnState; difficulty?: 'easy'|'medium'|'hard'; trackLength?: number; gameOver?: boolean; winner?: { id: string; name: string } | null; sharedSpaces?: number[]; drinkSpaces?: number[] }) => {
         setGroups(payload.groups || [])
         setParticipantsByGroup(payload.participants || {})
         setCurrentTurn(payload.currentTurn || null)
@@ -50,6 +51,10 @@ function App() {
         if (payload.sharedSpaces) {
           console.log('Received shared spaces:', payload.sharedSpaces)
           setSharedSpaces(payload.sharedSpaces)
+        }
+        if (payload.drinkSpaces) {
+          console.log('Received drink spaces:', payload.drinkSpaces)
+          setDrinkSpaces(payload.drinkSpaces)
         }
       })
       s.on('score_update', ({ groups }: { groups: Group[] }) => setGroups(groups))
@@ -84,6 +89,10 @@ function App() {
         setWinner(null)
         setBanner('המשחק אותחל מחדש')
         setTimeout(() => setBanner(null), 2000)
+      })
+      s.on('drink_event', ({ groupName }: { groupName: string }) => {
+        setBanner(`🍺 ${groupName} - זמן לשתות! 🍺`)
+        setTimeout(() => setBanner(null), 3000)
       })
       s.on('turn_started', () => {
         if (soundEnabledRef.current) {
@@ -361,18 +370,19 @@ function App() {
               const pos = getSpacePosition(i, trackLength + 1)
               const isFinish = i === trackLength
               const isShared = sharedSpaces.includes(i)
+              const isDrink = drinkSpaces.includes(i)
               return (
                 <div
                   key={i}
-                  className={`board-space ${isFinish ? 'finish' : ''} ${isShared ? 'shared' : ''}`}
+                  className={`board-space ${isFinish ? 'finish' : ''} ${isShared ? 'shared' : ''} ${isDrink ? 'drink' : ''}`}
                   style={{ 
                     left: `${pos.x}px`, 
                     top: `${pos.y}px`,
                     transform: 'translate(-50%, -50%)'
                   }}
-                  title={isShared ? `מרחב שיתופי` : undefined}
+                  title={isShared ? `מרחב שיתופי` : isDrink ? `שתייה!` : undefined}
                 >
-                  {isFinish ? '🏁' : isShared ? '🎯' : i + 1}
+                  {isFinish ? '🏁' : isShared ? '🎯' : isDrink ? '🍺' : i + 1}
                 </div>
               )
             })}

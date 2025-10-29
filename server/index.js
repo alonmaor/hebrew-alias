@@ -103,10 +103,11 @@ let turnHistory = [] // history of turns
 let gameOver = false
 let winner = null
 let sharedSpaces = [] // positions that trigger shared question mode
+let drinkSpaces = [] // positions that trigger drink events
 
 // Initialize shared spaces
 sharedSpaces = generateSharedSpaces(trackLength)
-console.log('Initialized shared spaces:', sharedSpaces, 'for track length:', trackLength)
+drinkSpaces = generateDrinkSpaces(trackLength)
 
 function loadExtraWords(level) {
   const path = new URL(`./words.extra.${level}.txt`, import.meta.url).pathname
@@ -141,12 +142,29 @@ function buildDeck(level) {
 }
 
 function generateSharedSpaces(length) {
-  // Generate 3-4 random shared spaces, avoiding start (0) and finish
-  const count = Math.min(4, Math.max(3, Math.floor(length / 4)))
+  // Generate ~10% shared spaces, avoiding start (0) and finish
+  const count = Math.max(1, Math.floor(length * 0.1))
   const spaces = new Set()
-  while (spaces.size < count) {
+  const maxAttempts = length * 2
+  let attempts = 0
+  while (spaces.size < count && attempts < maxAttempts) {
     const pos = Math.floor(Math.random() * (length - 1)) + 1 // 1 to length-1
     if (pos !== length) spaces.add(pos)
+    attempts++
+  }
+  return Array.from(spaces).sort((a, b) => a - b)
+}
+
+function generateDrinkSpaces(length) {
+  // Generate ~30% drink spaces, avoiding start (0), finish, and shared spaces
+  const count = Math.max(1, Math.floor(length * 0.3))
+  const spaces = new Set()
+  const maxAttempts = length * 2
+  let attempts = 0
+  while (spaces.size < count && attempts < maxAttempts) {
+    const pos = Math.floor(Math.random() * (length - 1)) + 1 // 1 to length-1
+    if (pos !== length && !sharedSpaces.includes(pos)) spaces.add(pos)
+    attempts++
   }
   return Array.from(spaces).sort((a, b) => a - b)
 }
@@ -178,6 +196,7 @@ function emitState() {
     difficulty,
     trackLength,
     sharedSpaces,
+    drinkSpaces,
     turnHistory: turnHistory.slice(-30),
     gameOver,
     winner,
@@ -306,9 +325,10 @@ io.on('connection', (socket) => {
     currentTurnDifficulty = (candidate && ['easy', 'medium', 'hard'].includes(candidate)) ? candidate : difficulty
     currentTurnDeck = buildDeck(currentTurnDifficulty)
     
-    // Check if landing on shared space
+    // Check if landing on shared space or drink space
     const currentPosition = group.position || 0
     const isSharedSpace = sharedSpaces.includes(currentPosition)
+    const isDrinkSpace = drinkSpaces.includes(currentPosition)
     
     currentTurn.groupId = gid
     currentTurn.participantSocketId = participantSocketId
@@ -318,6 +338,11 @@ io.on('connection', (socket) => {
     currentTurn.correctThisTurn = 0
     currentTurn.isSharedMode = isSharedSpace
     currentTurn.sharedQuestionsRemaining = isSharedSpace ? 5 : 0
+    
+    // Notify if on drink space
+    if (isDrinkSpace) {
+      io.emit('drink_event', { groupId: gid, groupName: group.name })
+    }
     
     if (turnTimeout) clearTimeout(turnTimeout)
     turnTimeout = setTimeout(() => {
@@ -518,6 +543,7 @@ io.on('connection', (socket) => {
     }
     trackLength = Math.floor(L)
     sharedSpaces = generateSharedSpaces(trackLength)
+    drinkSpaces = generateDrinkSpaces(trackLength)
     socket.emit('set_track_length_ack', { ok: true, length: trackLength })
     emitState()
   })
@@ -541,6 +567,7 @@ io.on('connection', (socket) => {
     winner = null
     turnHistory = []
     sharedSpaces = generateSharedSpaces(trackLength)
+    drinkSpaces = generateDrinkSpaces(trackLength)
     // Clear current turn if any
     if (turnTimeout) {
       clearTimeout(turnTimeout)
