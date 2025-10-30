@@ -25,6 +25,7 @@ function App() {
   const [difficulty, setDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium')
   const [nextTurnDifficultyByGroup, setNextTurnDifficultyByGroup] = useState<Record<string, 'easy' | 'medium' | 'hard'>>({})
   const [trackLength, setTrackLength] = useState<number>(10)
+  const [pendingTrackLength, setPendingTrackLength] = useState<number>(10)
   const [soundEnabled, setSoundEnabled] = useState<boolean>(false)
   const [gameOver, setGameOver] = useState<boolean>(false)
   const [winner, setWinner] = useState<{ id: string; name: string } | null>(null)
@@ -45,7 +46,10 @@ function App() {
         setParticipantsByGroup(payload.participants || {})
         setCurrentTurn(payload.currentTurn || null)
         if (payload.difficulty) setDifficulty(payload.difficulty)
-        if (typeof payload.trackLength === 'number') setTrackLength(payload.trackLength)
+        if (typeof payload.trackLength === 'number') {
+          setTrackLength(payload.trackLength)
+          setPendingTrackLength(payload.trackLength)
+        }
         if (typeof payload.gameOver === 'boolean') setGameOver(payload.gameOver)
         if (payload.winner) setWinner(payload.winner)
         if (payload.sharedSpaces) {
@@ -217,11 +221,12 @@ function App() {
   const sortedGroups = useMemo(() => groups.slice().sort((a, b) => b.score - a.score), [groups])
 
   function getSpacePosition(spaceIndex: number, total: number) {
-    // Create a rectangular track around the perimeter
-    const boardSize = 700
+    // Create a rectangular track around the perimeter (wider than tall)
+    const boardWidth = 900
+    const boardHeight = 600
     const padding = 60
-    const innerWidth = boardSize - padding * 2
-    const innerHeight = boardSize - padding * 2
+    const innerWidth = boardWidth - padding * 2
+    const innerHeight = boardHeight - padding * 2
     
     // Distribute spaces evenly around perimeter
     const perimeter = 2 * (innerWidth + innerHeight)
@@ -302,8 +307,11 @@ function App() {
           <button className="ghost-btn" onClick={saveDifficulty}>שמירה</button>
           <div style={{ width: 12 }} />
           <label>אורך מסלול:</label>
-          <input className="input" type="number" min={3} max={50} value={trackLength} onChange={(e) => setTrackLength(Math.max(1, Math.min(50, Number(e.target.value) || 0)))} style={{ width: 90 }} />
-          <button className="ghost-btn" onClick={() => socket?.emit('set_track_length', { length: trackLength })}>שמור מסלול</button>
+          <input className="input" type="number" min={3} max={50} value={pendingTrackLength} onChange={(e) => setPendingTrackLength(Math.max(1, Math.min(50, Number(e.target.value) || 0)))} style={{ width: 90 }} />
+          <button className="ghost-btn" onClick={() => {
+            socket?.emit('set_track_length', { length: pendingTrackLength })
+            setTrackLength(pendingTrackLength)
+          }}>שמור מסלול</button>
           <div style={{ width: 12 }} />
           <label>צליל תור:</label>
           <input
